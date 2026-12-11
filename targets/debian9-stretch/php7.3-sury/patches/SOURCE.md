@@ -1,10 +1,10 @@
 # Patch provenance
 
 No additional patches. The source is Ondřej Surý's complete
-`php7.3 7.3.33-42+debsuryorg12.1+1` package (packages.sury.org), whose
+`php7.3 7.3.33-43+debsuryorg12.1+1` package (packages.sury.org), whose
 `debian/patches/0142-Avoid-state-corruption-via-bailout.patch` and `0144-missing-in-previous-Avoid-state-corruption-via-bailo.patch`
 fix CVE-2026-109618 and CVE-2026-109619. Since `7.3.33-36` it also has the security fixes Sury
-backported from PHP 8.1.32 to 8.2.34 (see `debian/changelog`). Sury publishes `7.3.33-42` only for
+backported from PHP 8.1.32 to 8.2.34 (see `debian/changelog`). Sury publishes `7.3.33-43` only for
 Debian 12/13 and Ubuntu 22.04+; the Debian 12 build is used, its `debian/` directory is the same
 as the others except for the changelog trailer.
 Since `7.3.33-40` it also has the security fixes Sury backported from PHP 8.2.36, such as CVE-2026-129538 and CVE-2026-129496 (see `debian/changelog`).
