@@ -131,7 +131,7 @@ The apt component says where the source comes from, and therefore what adding it
   stretch `libpcre2` and `libargon2-1` from buster, on xenial `libpcre2`, `libargon2-0`
   and `libtidy5` from bionic, on trusty those three plus `libzip4` and `libsystemd0` from
   xenial (and trusty's own `libgcrypt20` from universe; PHP 5.6 needs only `libtidy5`
-  and `libzip4`), and everywhere but buster a `php-common` rebuilt from Sury's
+  and `libzip4`), and everywhere a `php-common` rebuilt from Sury's
   `php-defaults` source (next paragraph). The shipped `libpcre2` replaces the older one
   of the release. `libpcre2-dev` ships too, because
   `phpX.Y-dev` needs it; the other `-dev` packages are only used for the build. The rebuild keeps the same
@@ -139,8 +139,8 @@ The apt component says where the source comes from, and therefore what adding it
   redis, apcu, …) keep working. Where his repository dropped the release, those can no
   longer be installed new.
 
-  *About `php-common`:* Sury's PHP packages need a `php-common` newer than jessie,
-  stretch, trusty, xenial and bionic have. His binary `php-common` is made for PHP 8 and declares
+  *About `php-common`:* Sury's PHP packages need `php-common (>= 2:103~)`, newer than
+  every release here has. His binary `php-common` is made for PHP 8 and declares
   `Breaks` on older versions of 42 PECL extension packages (`php-apcu` below 5.1.24,
   `php-imagick` below 3.7.0-12, `php-redis`, `php-memcached`, `php-xdebug`, …). Installed
   on an older release, it makes `apt-get` remove those extensions while upgrading PHP,
@@ -343,7 +343,7 @@ from archived Debian or deb.sury.org sources pinned by SHA256:
 1. A builder image is created from the release's own base image (`debian:<codename>-slim`,
    `debian/eol:squeeze`, or `ubuntu:<version>`), pointed at the release's archive
    (archive.debian.org for Debian, archive.ubuntu.com for Ubuntu), with the source package's build dependencies installed.
-   For the `sury` targets on every release but buster, the image also rebuilds
+   For the `sury` targets, the image also rebuilds
    `php-common` from Sury's pinned `php-defaults` source without its `Breaks` field
    (`build/container/build-php-common.sh`, pins in `build/build.conf`), and the package
    ships with the target.

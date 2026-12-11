@@ -14,5 +14,5 @@ Changes:
   (`.dsc` SHA256 pinned in `build/build.conf`) without the `Breaks` field of `php-common`:
   it lists older PECL extension packages (`php-apcu (<< 5.1.24-1~)`, `php-imagick
   (<< 3.7.0-12~)`, …) that do not work with PHP 8, and would make apt remove working
-  extensions here. Focal's own 2:75 would satisfy the dependencies, but earlier releases
-  shipped Sury's binary and only a higher version replaces it. Everything else comes from focal itself.
+  extensions here. The packages need `php-common (>= 2:103~)`,
+  and focal has 2:75. Everything else comes from focal itself.
