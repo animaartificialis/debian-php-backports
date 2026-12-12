@@ -96,8 +96,8 @@ releases, tagged `vYYYY.MM.DD.N`, are called tags here) and in the `BUILD-INFO.t
 tarball. Every version is the version it was built from (Debian's, Freexian ELTS's or deb.sury.org's) plus
 `+animaaN`, except on squeeze: `5.4.45-1+animaaN~squeeze`, built from wheezy's
 `5.4.45-0+deb7u30`. The `sury` targets also put the release before that suffix, for example
-`5.6.40-111+debsuryorg12.1+1+debian10+animaa1` on buster, built from Sury's Debian 12
-`5.6.40-111+debsuryorg12.1+1`.
+`5.6.40-112+debsuryorg12.1+1+debian10+animaa1` on buster, built from Sury's Debian 12
+`5.6.40-112+debsuryorg12.1+1`.
 
 All targets are built for `amd64`. Five are also built for `arm64`: Debian 10 buster
 PHP 5.6 and 7.4, and Ubuntu 20.04 focal PHP 5.6, 7.2 and 7.4. These are the first releases that
