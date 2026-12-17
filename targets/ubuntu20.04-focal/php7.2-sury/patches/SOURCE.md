@@ -1,9 +1,10 @@
 # Patch provenance
 
 No additional patches. The source is Ondřej Surý's complete
-`php7.2 7.2.34-74+debsuryorg12.1+1` package (packages.sury.org), whose
+`php7.2 7.2.34-76+debsuryorg12.1+1` package (packages.sury.org), whose
 `debian/patches/0160-Avoid-state-corruption-via-bailout.patch` fixes CVE-2026-109618 and CVE-2026-109619.
 Since `7.2.34-69` it also has the security fixes Sury backported from PHP 8.2.36, such as CVE-2026-129538 and CVE-2026-129496 (see `debian/changelog`).
+Since `7.2.34-76` it also has the 13 security fixes Sury backported from PHP 8.2.37, such as CVE-2026-151113 and CVE-2026-128988.
 The `.dsc` SHA256 is pinned in `target.conf`.
 
 Changes:
