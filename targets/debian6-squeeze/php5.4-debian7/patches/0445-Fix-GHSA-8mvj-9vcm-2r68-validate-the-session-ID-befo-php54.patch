@@ -1,0 +1,87 @@
+From: Alexandre Daubois <alex.daubois@gmail.com>
+Date: Mon, 16 Nov 2026 16:11:08 +0100
+Subject: Fix GHSA-8mvj-9vcm-2r68: validate the session ID before building a
+ files handler path
+
+(cherry picked from commit 93347aef06e659ae536d420d25be611b83ae32aa)
+(cherry picked from commit 0d56bfa756929ba1555ef2b250f8d6bc4d4179f2)
+(cherry picked from commit 0c4c849f34b56b12a30878e53044415b6de9b877)
+(cherry picked from commit 702e8c3ced0cc83b1a64781e0f1cd1748a90ecb5)
+(cherry picked from commit 9bce7dba27be59ad2541c2fe5b65f3e9b687d0e8)
+(cherry picked from commit de6767e7da567982641e23d995fb98c3a2798bb5)
+(cherry picked from commit 6c2c714429450a9f83cfaf127001e3ecb97bae34)
+(cherry picked from commit abb3a0a9c149b546c07e885a2b91eb34c1d63ea3)
+
+debian-php-backports: ported to PHP 5.4.45 (php5 5.4.45-0+deb7u30):
+5.4 has no session.use_strict_mode (it came with 5.5.2) and no
+php_session_valid_key(). ps_files_path_create() now refuses an id that
+the files handler's own ps_files_valid_key() rejects (the check that
+ps_files_open() already makes). In 5.4 an invalid id from a cookie or
+from session_id() is replaced when the session starts, so the part that
+matters is SessionHandler::destroy(), which built the path from any id
+and could unlink a file outside save_path. The two strict mode tests
+are dropped; the destroy test is kept.
+---
+ ext/session/mod_files.c                            |  2 +-
+ ext/session/tests/GHSA-8mvj-9vcm-2r68-destroy.phpt | 40 ++++++++++++++++++++++
+ 2 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/ext/session/mod_files.c b/ext/session/mod_files.c
+index 3c97d19b..adbb9f65 100644
+--- a/ext/session/mod_files.c
++++ b/ext/session/mod_files.c
+@@ -110,7 +110,7 @@ static char *ps_files_path_create(char *buf, size_t buflen, ps_files *data, cons
+ 	int n;
+ 
+ 	key_len = strlen(key);
+-	if (key_len <= data->dirdepth ||
++	if (key_len <= data->dirdepth || !ps_files_valid_key(key) ||
+ 		buflen < (strlen(data->basedir) + 2 * data->dirdepth + key_len + 5 + sizeof(FILE_PREFIX))) {
+ 		return NULL;
+ 	}
+diff --git a/ext/session/tests/GHSA-8mvj-9vcm-2r68-destroy.phpt b/ext/session/tests/GHSA-8mvj-9vcm-2r68-destroy.phpt
+new file mode 100644
+index 00000000..f9167745
+--- /dev/null
++++ b/ext/session/tests/GHSA-8mvj-9vcm-2r68-destroy.phpt
+@@ -0,0 +1,40 @@
++--TEST--
++GHSA-8mvj-9vcm-2r68 (SessionHandler::destroy() unlinks paths outside save_path)
++--EXTENSIONS--
++session
++--SKIPIF--
++<?php include('skipif.inc'); ?>
++--INI--
++session.save_handler=files
++session.use_cookies=0
++session.use_strict_mode=0
++session.cache_limiter=
++--FILE--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy';
++$victim = __DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy.txt';
++mkdir($savePath . '/sess_x', 0777, true);
++touch($savePath . '/sess_other');
++touch($victim);
++session_save_path($savePath);
++
++$handler = new SessionHandler();
++session_set_save_handler($handler);
++session_start();
++var_dump($handler->destroy('x/../../' . basename($victim)), file_exists($victim));
++var_dump($handler->destroy('other'), file_exists($savePath . '/sess_other'));
++?>
++--CLEAN--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy';
++foreach (glob($savePath . '/sess_*') as $file) {
++    is_dir($file) ? rmdir($file) : unlink($file);
++}
++@rmdir($savePath);
++@unlink(__DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy.txt');
++?>
++--EXPECT--
++bool(false)
++bool(true)
++bool(true)
++bool(false)

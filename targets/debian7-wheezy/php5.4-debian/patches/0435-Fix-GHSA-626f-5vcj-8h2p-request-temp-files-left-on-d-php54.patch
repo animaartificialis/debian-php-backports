@@ -1,0 +1,448 @@
+From: Alexandre Daubois <alex.daubois@gmail.com>
+Date: Fri, 11 Dec 2026 15:46:37 +0100
+Subject: Fix GHSA-626f-5vcj-8h2p: request temp files left on disk when the
+ request ends abnormally
+
+cgi, fpm and litespeed don't call php_request_shutdown() when
+php_request_startup() fails, so the uploaded files and the request body
+buffered to a temporary file stayed in upload_tmp_dir. Running out of memory
+while parsing the body, or a client abort while a startup warning is written
+to the FastCGI connection, let a client fill the disk this way. Remove them
+in php_request_startup() when it catches the bailout.
+
+The hard timeout and the hard memory limit end the process with _exit(),
+which skips both php_request_shutdown() and the bailout handler of
+php_request_startup(), so these files and the spill files of temporary
+streams stayed on disk too. Track them and unlink them from a new
+zend_on_hard_exit hook, called right before both _exit().
+
+Each thread keeps the files in its own linked list, where every change is
+a single pointer store behind a compiler barrier, so the hard timeout
+handler, which HANDLE_BLOCK_INTERRUPTIONS() does not hold off without zend
+signals, always walks a consistent list. A new PHP_TMP_FILE_TRACK flag
+tracks a file right after mkstemp(), before the zend_string_init() that can
+hit the hard memory limit, for uploads and temporary streams alike.
+
+_exit() ends every thread, so under ZTS each file is also linked into a
+process-wide list that the hook walks, under a mutex that only guards
+pointer updates. ZTS never runs the hook from a signal handler, and nothing
+under the mutex allocates through ZendMM.
+
+Co-authored-by: Jakub Zelenka <bukka@php.net>
+(cherry picked from commit 45d7350a8ad72b92787a9910281ceab2b7ed6afc)
+(cherry picked from commit 28159a6e23e5faacc712bc73386f8807a8286ecf)
+(cherry picked from commit 48725789ba3404df81fb91483b20a5e93564a1a0)
+(cherry picked from commit 518621b53cf749523a741a0f10933e0a3cc1551f)
+(cherry picked from commit d0ac05446f80bd3839c3e1e30f56bc9fc6131eff)
+(cherry picked from commit e585bd190f7b3f5ebb141f470ce08b0e9512a151)
+(cherry picked from commit ae7312471c4e57093fc0aadab48c8474a60844f5)
+(cherry picked from commit fca296dc82beb64b74f41ae0db940bc0b1920245)
+
+debian-php-backports: ported to PHP 5.4.45 (php5 5.4.45-0+deb7u30):
+
+* 5.4 has no request_body stream (the lazy php://input stream came with
+  5.6.0); the request body is kept in memory. So the bailout handler of
+  php_request_startup() removes only the uploaded files.
+* In 5.4 the spill file of php://temp is made by
+  _php_stream_fopen_tmpfile(), which keeps its name and unlinks it on
+  close (in 5.6 that is _php_stream_fopen_temporary_file()). That is the
+  call that gets PHP_TMP_FILE_TRACK.
+* php_open_temporary_fd_flags(), its header and php_module_shutdown() are
+  applied by hand (other context: php_get_temporary_directory() takes no
+  TSRMLS argument in 5.4, and php_shutdown_info_logos() follows).
+* The tests are dropped: they need oom_rfc1867.inc and the FPM tester,
+  which 5.4 does not have.
+
+The code that tracks the files and the zend_on_hard_exit hook are
+unchanged.
+---
+ Zend/zend.c                    |   2 +
+ Zend/zend.h                    |   1 +
+ Zend/zend_alloc.c              |   4 ++
+ main/main.c                    |   7 ++
+ main/php_open_temporary_file.c | 151 +++++++++++++++++++++++++++++++++++++++--
+ main/php_open_temporary_file.h |   9 +++
+ main/rfc1867.c                 |  12 +++-
+ main/streams/plain_wrapper.c   |   3 +-
+ 8 files changed, 181 insertions(+), 8 deletions(-)
+
+diff --git a/Zend/zend.c b/Zend/zend.c
+index 6d74ca68..1932da06 100644
+--- a/Zend/zend.c
++++ b/Zend/zend.c
+@@ -58,6 +58,8 @@ ZEND_API char *(*zend_getenv)(char *name, size_t name_len TSRMLS_DC);
+ ZEND_API char *(*zend_resolve_path)(const char *filename, int filename_len TSRMLS_DC);
+ 
+ void (*zend_on_timeout)(int seconds TSRMLS_DC);
++/* Called right before _exit() on a hard memory limit */
++ZEND_API void (*zend_on_hard_exit)(void) = NULL;
+ 
+ static void (*zend_message_dispatcher_p)(long message, const void *data TSRMLS_DC);
+ static int (*zend_get_configuration_directive_p)(const char *name, uint name_length, zval *contents);
+diff --git a/Zend/zend.h b/Zend/zend.h
+index f5183020..53f65ffd 100644
+--- a/Zend/zend.h
++++ b/Zend/zend.h
+@@ -684,6 +684,7 @@ extern ZEND_API void (*zend_unblock_interruptions)(void);
+ extern ZEND_API void (*zend_ticks_function)(int ticks);
+ extern ZEND_API void (*zend_error_cb)(int type, const char *error_filename, const uint error_lineno, const char *format, va_list args) ZEND_ATTRIBUTE_PTR_FORMAT(printf, 4, 0);
+ extern ZEND_API void (*zend_on_timeout)(int seconds TSRMLS_DC);
++extern ZEND_API void (*zend_on_hard_exit)(void);
+ extern ZEND_API int (*zend_stream_open_function)(const char *filename, zend_file_handle *handle TSRMLS_DC);
+ extern int (*zend_vspprintf)(char **pbuf, size_t max_len, const char *format, va_list ap);
+ extern ZEND_API char *(*zend_getenv)(char *name, size_t name_len TSRMLS_DC);
+diff --git a/Zend/zend_alloc.c b/Zend/zend_alloc.c
+index 7eff4aa3..e177f8b8 100644
+--- a/Zend/zend_alloc.c
++++ b/Zend/zend_alloc.c
+@@ -1769,6 +1769,10 @@ ZEND_API void zend_mm_safe_error_ex(const char *format, ...)
+ 	fflush(stderr);
+ #endif
+ 
++	if (zend_on_hard_exit) {
++		zend_on_hard_exit();
++	}
++
+ 	_exit(1);
+ }
+ 
+diff --git a/main/main.c b/main/main.c
+index 39214962..4b318f8d 100644
+--- a/main/main.c
++++ b/main/main.c
+@@ -1590,6 +1590,10 @@ int php_request_startup(TSRMLS_D)
+ 		PG(modules_activated)=1;
+ 	} zend_catch {
+ 		retval = FAILURE;
++		/* cgi, fpm and litespeed skip php_request_shutdown() when startup fails */
++		if (SG(rfc1867_uploaded_files)) {
++			destroy_uploaded_files_hash(TSRMLS_C);
++		}
+ 	} zend_end_try();
+ 
+ 	SG(sapi_started) = 1;
+@@ -2034,6 +2038,7 @@ int php_module_startup(sapi_module_struct *sf, zend_module_entry *additional_mod
+ 	zuf.getenv_function = sapi_getenv;
+ 	zuf.resolve_path_function = php_resolve_path_for_zend;
+ 	zend_startup(&zuf, NULL TSRMLS_CC);
++	php_startup_tracked_temporary_files();
+ 
+ #ifdef ZTS
+ 	executor_globals = ts_resource(executor_globals_id);
+@@ -2375,6 +2380,8 @@ void php_module_shutdown(TSRMLS_D)
+ 	/* Destroys filter & transport registries too */
+ 	php_shutdown_stream_wrappers(module_number TSRMLS_CC);
+ 
++	php_shutdown_tracked_temporary_files();
++
+ 	php_shutdown_info_logos();
+ 	UNREGISTER_INI_ENTRIES();
+ 
+diff --git a/main/php_open_temporary_file.c b/main/php_open_temporary_file.c
+index d67bef92..b4b03ade 100644
+--- a/main/php_open_temporary_file.c
++++ b/main/php_open_temporary_file.c
+@@ -19,6 +19,7 @@
+ /* $Id$ */
+ 
+ #include "php.h"
++#include "php_open_temporary_file.h"
+ 
+ #include <errno.h>
+ #include <sys/types.h>
+@@ -57,6 +58,8 @@
+ #define P_tmpdir ""
+ #endif
+ 
++static void php_track_temporary_file(const char *path);
++
+ /* {{{ php_do_open_temporary_file */
+ 
+ /* Loosely based on a tempnam() implementation by UCLA */
+@@ -94,7 +97,7 @@
+  * SUCH DAMAGE.
+  */
+ 
+-static int php_do_open_temporary_file(const char *path, const char *pfx, char **opened_path_p TSRMLS_DC)
++static int php_do_open_temporary_file(const char *path, const char *pfx, char **opened_path_p, zend_uint flags TSRMLS_DC)
+ {
+ 	char *trailing_slash;
+ 	char *opened_path;
+@@ -165,6 +168,10 @@ static int php_do_open_temporary_file(const char *path, const char *pfx, char **
+ 	}
+ #endif
+ 
++	if (fd != -1 && (flags & PHP_TMP_FILE_TRACK)) {
++		php_track_temporary_file(opened_path);
++	}
++
+ 	if (fd == -1 || !opened_path_p) {
+ 		efree(opened_path);
+ 	} else {
+@@ -257,7 +264,7 @@ PHPAPI const char* php_get_temporary_directory(void)
+  * This function should do its best to return a file pointer to a newly created
+  * unique file, on every platform.
+  */
+-PHPAPI int php_open_temporary_fd_ex(const char *dir, const char *pfx, char **opened_path_p, zend_bool open_basedir_check TSRMLS_DC)
++int php_open_temporary_fd_flags(const char *dir, const char *pfx, char **opened_path_p, zend_uint flags TSRMLS_DC)
+ {
+ 	int fd;
+ 	const char *temp_dir;
+@@ -273,15 +280,15 @@ PHPAPI int php_open_temporary_fd_ex(const char *dir, const char *pfx, char **ope
+ def_tmp:
+ 		temp_dir = php_get_temporary_directory();
+ 
+-		if (temp_dir && *temp_dir != '\0' && (!open_basedir_check || !php_check_open_basedir(temp_dir TSRMLS_CC))) {
+-			return php_do_open_temporary_file(temp_dir, pfx, opened_path_p TSRMLS_CC);
++		if (temp_dir && *temp_dir != '\0' && (!(flags & PHP_TMP_FILE_OPEN_BASEDIR_CHECK) || !php_check_open_basedir(temp_dir TSRMLS_CC))) {
++			return php_do_open_temporary_file(temp_dir, pfx, opened_path_p, flags TSRMLS_CC);
+ 		} else {
+ 			return -1;
+ 		}
+ 	}
+ 
+ 	/* Try the directory given as parameter. */
+-	fd = php_do_open_temporary_file(dir, pfx, opened_path_p TSRMLS_CC);
++	fd = php_do_open_temporary_file(dir, pfx, opened_path_p, flags TSRMLS_CC);
+ 	if (fd == -1) {
+ 		/* Use default temporary directory. */
+ 		goto def_tmp;
+@@ -289,6 +296,11 @@ def_tmp:
+ 	return fd;
+ }
+ 
++PHPAPI int php_open_temporary_fd_ex(const char *dir, const char *pfx, char **opened_path_p, zend_bool open_basedir_check TSRMLS_DC)
++{
++	return php_open_temporary_fd_flags(dir, pfx, opened_path_p, (open_basedir_check ? PHP_TMP_FILE_OPEN_BASEDIR_CHECK : 0) TSRMLS_CC);
++}
++
+ PHPAPI int php_open_temporary_fd(const char *dir, const char *pfx, char **opened_path_p TSRMLS_DC)
+ {
+ 	return php_open_temporary_fd_ex(dir, pfx, opened_path_p, 0 TSRMLS_CC);
+@@ -312,6 +324,135 @@ PHPAPI FILE *php_open_temporary_file(const char *dir, const char *pfx, char **op
+ }
+ /* }}} */
+ 
++/* Temporary files that a hard exit would otherwise leave behind */
++typedef struct _php_tracked_temporary_file {
++	struct _php_tracked_temporary_file *next;
++#ifdef ZTS
++	struct _php_tracked_temporary_file *process_prev;
++	struct _php_tracked_temporary_file *process_next;
++#endif
++	char path[1];
++} php_tracked_temporary_file;
++
++/* Only the owning thread touches its list, and the hard timeout handler can run in the middle of a change, so each change is a single pointer store */
++static
++#ifdef ZTS
++#ifdef PHP_WIN32
++__declspec(thread)
++#elif defined(__GNUC__)
++__thread
++#endif
++#endif
++php_tracked_temporary_file *tracked_temporary_files;
++
++#ifdef ZTS
++/* _exit() ends every thread. Under ZTS only the hard memory limit exits, never from a signal handler, and nothing under the mutex allocates through ZendMM */
++static php_tracked_temporary_file *process_tracked_temporary_files;
++static MUTEX_T process_tracked_temporary_files_mutex;
++#endif
++
++/* The hard timeout handler can run between any two stores, so the compiler must not link a file before filling it, nor free it before unlinking it */
++#if defined(__GNUC__)
++# define TRACKED_TEMPORARY_FILES_BARRIER() __asm__ __volatile__("" ::: "memory")
++#else
++# define TRACKED_TEMPORARY_FILES_BARRIER()
++#endif
++
++/* Must not call emalloc(), which can hit the hard memory limit before the file is tracked */
++static void php_track_temporary_file(const char *path)
++{
++	size_t len = strlen(path);
++	php_tracked_temporary_file *file = pemalloc(XtOffsetOf(php_tracked_temporary_file, path) + len + 1, 1);
++
++	memcpy(file->path, path, len + 1);
++	file->next = tracked_temporary_files;
++	TRACKED_TEMPORARY_FILES_BARRIER();
++	tracked_temporary_files = file;
++#ifdef ZTS
++	file->process_prev = NULL;
++	tsrm_mutex_lock(process_tracked_temporary_files_mutex);
++	file->process_next = process_tracked_temporary_files;
++	if (file->process_next) {
++		file->process_next->process_prev = file;
++	}
++	process_tracked_temporary_files = file;
++	tsrm_mutex_unlock(process_tracked_temporary_files_mutex);
++#endif
++}
++
++PHPAPI void php_untrack_temporary_file(const char *path)
++{
++	php_tracked_temporary_file **link, *file;
++
++	for (link = &tracked_temporary_files; (file = *link); link = &file->next) {
++		if (strcmp(file->path, path) == 0) {
++			*link = file->next;
++#ifdef ZTS
++			tsrm_mutex_lock(process_tracked_temporary_files_mutex);
++			if (file->process_prev) {
++				file->process_prev->process_next = file->process_next;
++			} else {
++				process_tracked_temporary_files = file->process_next;
++			}
++			if (file->process_next) {
++				file->process_next->process_prev = file->process_prev;
++			}
++			tsrm_mutex_unlock(process_tracked_temporary_files_mutex);
++#endif
++			TRACKED_TEMPORARY_FILES_BARRIER();
++			pefree(file, 1);
++			break;
++		}
++	}
++}
++
++/* Runs from the hard timeout signal handler, and must not call emalloc() on a hard memory limit */
++static void php_unlink_tracked_temporary_files(void)
++{
++	php_tracked_temporary_file *file;
++
++#ifdef ZTS
++	/* Not released before _exit(), so another thread leaves at most the one file it creates meanwhile */
++	tsrm_mutex_lock(process_tracked_temporary_files_mutex);
++	for (file = process_tracked_temporary_files; file; file = file->process_next) {
++#else
++	for (file = tracked_temporary_files; file; file = file->next) {
++#endif
++		unlink(file->path);
++	}
++}
++
++void php_startup_tracked_temporary_files(void)
++{
++#ifdef ZTS
++	process_tracked_temporary_files_mutex = tsrm_mutex_alloc();
++#endif
++	zend_on_hard_exit = php_unlink_tracked_temporary_files;
++}
++
++void php_shutdown_tracked_temporary_files(void)
++{
++	zend_on_hard_exit = NULL;
++#ifdef ZTS
++	/* Also holds the files that ended threads left tracked */
++	while (process_tracked_temporary_files) {
++		php_tracked_temporary_file *file = process_tracked_temporary_files;
++
++		process_tracked_temporary_files = file->process_next;
++		pefree(file, 1);
++	}
++	tracked_temporary_files = NULL;
++	tsrm_mutex_free(process_tracked_temporary_files_mutex);
++#else
++	while (tracked_temporary_files) {
++		php_tracked_temporary_file *file = tracked_temporary_files;
++
++		tracked_temporary_files = file->next;
++		pefree(file, 1);
++	}
++#endif
++}
++
+ /*
+  * Local variables:
+  * tab-width: 4
+diff --git a/main/php_open_temporary_file.h b/main/php_open_temporary_file.h
+index c07b2b2d..319e63aa 100644
+--- a/main/php_open_temporary_file.h
++++ b/main/php_open_temporary_file.h
+@@ -21,12 +21,21 @@
+ #ifndef PHP_OPEN_TEMPORARY_FILE_H
+ #define PHP_OPEN_TEMPORARY_FILE_H
+ 
++#define PHP_TMP_FILE_OPEN_BASEDIR_CHECK (1<<0)
++/* Removes the file on a hard exit until php_untrack_temporary_file() is called */
++#define PHP_TMP_FILE_TRACK (1<<3)
++
+ BEGIN_EXTERN_C()
+ PHPAPI FILE *php_open_temporary_file(const char *dir, const char *pfx, char **opened_path_p TSRMLS_DC);
+ PHPAPI int php_open_temporary_fd_ex(const char *dir, const char *pfx, char **opened_path_p, zend_bool open_basedir_check TSRMLS_DC);
++/* php_open_temporary_fd_ex() with PHP_TMP_FILE_* flags, which it takes only in PHP 7.1 and newer */
++int php_open_temporary_fd_flags(const char *dir, const char *pfx, char **opened_path_p, zend_uint flags TSRMLS_DC);
+ PHPAPI int php_open_temporary_fd(const char *dir, const char *pfx, char **opened_path_p TSRMLS_DC);
+ PHPAPI const char *php_get_temporary_directory(void);
+ PHPAPI void php_shutdown_temporary_directory(void);
++PHPAPI void php_untrack_temporary_file(const char *path);
++void php_startup_tracked_temporary_files(void);
++void php_shutdown_tracked_temporary_files(void);
+ END_EXTERN_C()
+ 
+ #endif /* PHP_OPEN_TEMPORARY_FILE_H */
+diff --git a/main/rfc1867.c b/main/rfc1867.c
+index bfee12b6..98a3a4f6 100644
+--- a/main/rfc1867.c
++++ b/main/rfc1867.c
+@@ -194,6 +194,13 @@ static int unlink_filename(char **filename TSRMLS_DC) /* {{{ */
+ }
+ /* }}} */
+ 
++static void free_filename(char **filename) /* {{{ */
++{
++	php_untrack_temporary_file(*filename);
++	efree(*filename);
++}
++/* }}} */
++
+ void destroy_uploaded_files_hash(TSRMLS_D) /* {{{ */
+ {
+ 	zend_hash_apply(SG(rfc1867_uploaded_files), (apply_func_t) unlink_filename TSRMLS_CC);
+@@ -787,7 +794,7 @@ SAPI_API SAPI_POST_HANDLER_FUNC(rfc1867_post_handler) /* {{{ */
+ 	zend_hash_init(&PG(rfc1867_protected_variables), 5, NULL, NULL, 0);
+ 
+ 	ALLOC_HASHTABLE(uploaded_files);
+-	zend_hash_init(uploaded_files, 5, NULL, (dtor_func_t) free_estring, 0);
++	zend_hash_init(uploaded_files, 5, NULL, (dtor_func_t) free_filename, 0);
+ 	SG(rfc1867_uploaded_files) = uploaded_files;
+ 
+ 	ALLOC_ZVAL(http_post_files);
+@@ -1037,7 +1044,7 @@ SAPI_API SAPI_POST_HANDLER_FUNC(rfc1867_post_handler) /* {{{ */
+ 				/* in non-debug mode we have no problem with 0-length files */
+ 				{
+ #endif
+-					fd = php_open_temporary_fd_ex(PG(upload_tmp_dir), "php", &temp_filename, 1 TSRMLS_CC);
++					fd = php_open_temporary_fd_flags(PG(upload_tmp_dir), "php", &temp_filename, PHP_TMP_FILE_OPEN_BASEDIR_CHECK | PHP_TMP_FILE_TRACK TSRMLS_CC);
+ 					upload_cnt--;
+ 					if (fd == -1) {
+ 						sapi_module.sapi_error(E_WARNING, "File upload error - unable to create a temporary file");
+@@ -1127,6 +1134,7 @@ SAPI_API SAPI_POST_HANDLER_FUNC(rfc1867_post_handler) /* {{{ */
+ 				if (temp_filename) {
+ 					if (cancel_upload != UPLOAD_ERROR_E) { /* file creation failed */
+ 						unlink(temp_filename);
++						php_untrack_temporary_file(temp_filename);
+ 					}
+ 					efree(temp_filename);
+ 				}
+diff --git a/main/streams/plain_wrapper.c b/main/streams/plain_wrapper.c
+index 560720c9..e5d72405 100644
+--- a/main/streams/plain_wrapper.c
++++ b/main/streams/plain_wrapper.c
+@@ -204,7 +204,7 @@ PHPAPI php_stream *_php_stream_fopen_temporary_file(const char *dir, const char
+ PHPAPI php_stream *_php_stream_fopen_tmpfile(int dummy STREAMS_DC TSRMLS_DC)
+ {
+ 	char *opened_path = NULL;
+-	int fd = php_open_temporary_fd(NULL, "php", &opened_path TSRMLS_CC);
++	int fd = php_open_temporary_fd_flags(NULL, "php", &opened_path, PHP_TMP_FILE_TRACK TSRMLS_CC);
+ 
+ 	if (fd != -1)	{
+ 		php_stream *stream = php_stream_fopen_from_fd_int_rel(fd, "r+b", NULL);
+@@ -419,6 +419,7 @@ static int php_stdiop_close(php_stream *stream, int close_handle TSRMLS_DC)
+ 		}
+ 		if (data->temp_file_name) {
+ 			unlink(data->temp_file_name);
++			php_untrack_temporary_file(data->temp_file_name);
+ 			/* temporary streams are never persistent */
+ 			efree(data->temp_file_name);
+ 			data->temp_file_name = NULL;

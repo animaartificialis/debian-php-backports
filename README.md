@@ -116,8 +116,10 @@ The apt component says where the source comes from, and therefore what adding it
   up to then: `5.6.40+dfsg-0+deb8u23` (April 2025) on jessie, `5.4.45-0+deb7u30` (May
   2020) on wheezy and squeeze. Added to it are this fix, the 2026 fixes for SOAP
   (CVE-2026-7261, CVE-2026-7262) and the FPM status page (CVE-2026-6735), the fixes of
-  PHP 8.2.36 (November 2026: CGI, FPM, session, SOAP, Phar, HTTP and FTP wrappers; see
-  each target's `patches/SOURCE.md` for which apply to 5.4), and on wheezy
+  PHP 8.2.36 (November 2026: CGI, FPM, session, SOAP, Phar, HTTP and FTP wrappers) and
+  PHP 8.2.37 (December 2026: Apache module, temporary files, shell escaping, FPM, session,
+  SOAP, mysqlnd, PDO Firebird, OPcache; see each target's `patches/SOURCE.md` for which
+  apply to 5.4), and on wheezy
   and squeeze the CVE-2023-0662 fix (`max_multipart_body_parts`) and most of the fixes
   from 2020 to 2026 that their 2020 ELTS source lacks (ported from ELTS's jessie PHP 5.6
   and from Sury's php5.6). On wheezy and squeeze this includes six larger fixes for
@@ -168,7 +170,7 @@ The apt component says where the source comes from, and therefore what adding it
 
 Most users want the normal 5.4 targets. Read this only if an application breaks
 after the upgrade to `5.4.45-0+deb7u30+animaa4` (wheezy) or `5.4.45-1+animaa6~squeeze`
-(squeeze).
+(squeeze), or a later version.
 
 These versions have six larger security fixes:
 
@@ -196,7 +198,7 @@ secure: the six bugs stay open. See the "Larger fixes" section of
 To switch, take the `-compat` tarball instead of the normal one (`TARGET=php5.4-debian-compat`
 on wheezy, `php5.4-debian7-compat` on squeeze; see ["Tarball"](#tarball)) and replace the
 apt line of the normal one. Its version is the normal version with `~compat1`
-(`5.4.45-0+deb7u30+animaa4~compat1`, `5.4.45-1+animaa6~compat1~squeeze`). That sorts
+(`5.4.45-0+deb7u30+animaa5~compat1`, `5.4.45-1+animaa7~compat1~squeeze`). That sorts
 below the normal version, so `apt-get upgrade` does not install it. Downgrade the PHP
 packages instead (this needs the compat tarball of the same tag as the installed normal
 packages):

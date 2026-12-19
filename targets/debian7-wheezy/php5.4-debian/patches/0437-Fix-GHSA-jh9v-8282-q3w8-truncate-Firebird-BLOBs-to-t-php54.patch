@@ -1,0 +1,48 @@
+From: Alexandre Daubois <alex.daubois@gmail.com>
+Date: Sat, 26 Sep 2026 07:33:24 -0700
+Subject: Fix GHSA-jh9v-8282-q3w8: truncate Firebird BLOBs to the bytes
+ actually read
+
+(cherry picked from commit 83420fa622fd9f457cf12d96818a477bf03a6b57)
+(cherry picked from commit ad3f8cb92b06962dec42e50dca0846902b28220e)
+(cherry picked from commit 8bf02737f2a8293e2e09ff94369443dba32bc5f9)
+(cherry picked from commit 9f03c5b144ccb01cca54b33b9f753589902cd871)
+(cherry picked from commit e6ee01f73550b0d5898c2d2fca0e0a88f8f1baba)
+(cherry picked from commit fb487fc1b4d41a056afca4a80f952fde46fd3258)
+(cherry picked from commit 357d84981aff1361eb74b8682b563ef634fa2fb2)
+(cherry picked from commit 6556462b382aa440e7f92a0e582f5c51bb37a5bc)
+
+debian-php-backports: ported to PHP 5.4.45 (php5 5.4.45-0+deb7u30):
+firebird_fetch_blob() is the same in 5.4; the code change is unchanged.
+The tests are dropped: their .data files are a git binary diff, which the
+patch program of wheezy and squeeze cannot apply.
+---
+ ext/pdo_firebird/firebird_statement.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/ext/pdo_firebird/firebird_statement.c b/ext/pdo_firebird/firebird_statement.c
+index 989f4614..1ad1a9b3 100644
+--- a/ext/pdo_firebird/firebird_statement.c
++++ b/ext/pdo_firebird/firebird_statement.c
+@@ -288,13 +288,18 @@ static int firebird_fetch_blob(pdo_stmt_t *stmt, int colno, char **ptr, /* {{{ *
+ 	
+ 			stat = isc_get_segment(H->isc_status, &blobh, &seg_len, chunk_size, &(*ptr)[cur_len]);
+ 		}
+-	
+-		(*ptr)[*len++] = '\0';
+-	
++
+ 		if (H->isc_status[0] == 1 && (stat != 0 && stat != isc_segstr_eof && stat != isc_segment)) {
++			/* PDO does not check the result of get_col() */
++			*ptr = NULL;
++			*len = 0;
+ 			H->last_app_error = "Error reading from BLOB";
+ 			goto fetch_blob_end;
+ 		}
++
++		/* the server may send fewer bytes than the total length it announced */
++		*len = cur_len;
++		(*ptr)[cur_len] = '\0';
+ 	}
+ 	result = 1;
+ 

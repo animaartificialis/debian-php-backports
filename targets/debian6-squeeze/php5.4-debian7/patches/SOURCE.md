@@ -518,3 +518,90 @@ rewritten by hand, and it changes how the FPM master process manages shared memo
 That could not be tested well enough here to ship it. It is left for a later round.
 
 CVE-2025-1217 and CVE-2025-1734 are not fixed either; see the PHP 8.2.36 section above.
+
+## PHP 8.2.37 fixes (added 2026-12-19)
+
+Ported from deb.sury.org php5.6 5.6.40-114 (patches 0434–0448, the backports of PHP
+8.2.37; tarball and checks as in `targets/debian8-jessie/php5.6-debian/patches/SOURCE.md`),
+with three small fixes from 5.6.40-110 and -111 (`0410`, `0412`, `0420`) that jessie
+gets too. Each was made with `git diff` against the deb7u30 tree with all earlier
+patches up to `0400-…-php54` applied, and applies with `patch --fuzz=0`; each header
+says what changed. They come before the six larger fixes in `series`, so the `-compat`
+targets have them too; the six larger fixes still apply unchanged after them.
+
+| Patch | CVE | Advisory | 5.4 |
+|---|---|---|---|
+| `0410-…-php54` | — | — | same code, applies unchanged (fix for the DTD node kept by `0395-…-php54`) |
+| `0412-…-php54` | — | — | same code, applies unchanged (the same, GH-25628) |
+| `0420-…-php54` | — | — | same code (bug #78793, maker note over-read), other indentation |
+| `0434-…-php54` | CVE-2024-8928 | GHSA-626f-5vcj-8h2p | same code, applies unchanged (needed by `0435`) |
+| `0435-…-php54` | CVE-2024-8928 | GHSA-626f-5vcj-8h2p | ported, see below |
+| `0436-…-php54` | CVE-2026-128988, CVE-2026-150185 | GHSA-8w5p-3fr7-83xp, GHSA-m3cg-vcm6-v2vc | same code change, applied by hand, see below |
+| `0437-…-php54` | CVE-2026-151112 | GHSA-jh9v-8282-q3w8 | same code; tests dropped, see below |
+| `0438-…-php54` | CVE-2026-150387 | GHSA-q8fm-p8fx-h6r6 | same code, applies unchanged |
+| `0439-…-php54` | CVE-2026-151055 | GHSA-m3cq-rxj5-32q9 | same code, applies unchanged |
+| `0440-…-php54` | — | — | same code, applies unchanged (GH-23600, needed by `0441`) |
+| `0441-…-php54` | CVE-2026-151056 | GHSA-2j6r-mvv5-p6pf | same code, applies unchanged |
+| `0443-…-php54` | CVE-2026-151113 | GHSA-6mvj-rw88-vq2q | same code, applies unchanged |
+| `0444-…-php54` | CVE-2026-150630 | GHSA-q3c8-9r63-7m6r | same code, applies unchanged |
+| `0445-…-php54` | CVE-2026-150728 | GHSA-8mvj-9vcm-2r68 | ported, see below |
+| `0448-…-php54` | CVE-2026-151083 | GHSA-588p-2r25-9crr | adapted as on jessie, see below |
+
+Notes:
+
+- `0435-…-php54` (CVE-2024-8928): cgi and FPM skip `php_request_shutdown()` when
+  `php_request_startup()` fails, so the uploaded files stayed in `upload_tmp_dir`; this
+  is the same in 5.4. 5.4 keeps the request body in memory (the `request_body` stream
+  came with 5.6.0), so only the uploaded files are removed in the bailout handler. In
+  5.4 the spill file of `php://temp` is made by `_php_stream_fopen_tmpfile()`, so that
+  call gets `PHP_TMP_FILE_TRACK`. The tests need helpers that 5.4 does not have and
+  are dropped.
+- `0436-…-php54`: `php_escape_shell_cmd()` and `php_escape_shell_arg()` keep their
+  lengths in `int` in 5.4 and have no `cmd_max_len` checks, so these hunks are applied
+  by hand; the code change is Sury's.
+- `0437-…-php54`: the tests are dropped, because their `.data` files are a git binary
+  diff, which the `patch` of wheezy and squeeze cannot apply.
+- `0443-…-php54`, `0444-…-php54` change `sapi/apache2handler` (`libapache2-mod-php5`);
+  the code there is the same as in 5.6 for these fixes. Apache 2.2 (wheezy, squeeze)
+  declares `ap_die()` only with `CORE_PRIVATE`, so `0443-…-php54` adds its prototype
+  (the function is exported). Their tests need Sury's `0442` (Apache test framework,
+  tests only), which is not added.
+- `0445-…-php54` (CVE-2026-150728): 5.4 has no `session.use_strict_mode` (it came
+  with 5.5.2), so the strict mode part of the bug (a `stat()` of a path outside
+  `save_path`) does not exist. But `ps_files_path_create()` built the path from any id,
+  and `SessionHandler::destroy()` could unlink a file outside `save_path` with it. The
+  function now refuses an id that the files handler's own `ps_files_valid_key()`
+  rejects (5.4 has no `php_session_valid_key()`). The strict mode tests are dropped;
+  the destroy test is kept.
+- `0448-…-php54` (CVE-2026-151083): as on jessie, `BAIL_IF_NOT_ENOUGH_DATA_EX()` and
+  the field packet check come with the patch, because Sury's `0424` is not here. The
+  tests are dropped: they need `ext/mysqli/tests/fake_server.inc`, which comes later
+  in the series with `CVE-2024-8929-php54.patch` and is not in the `-compat` targets.
+
+Not applicable to 5.4:
+
+- **CVE-2026-150690** (GHSA-846w-7xwm-8x7c, OPcache): PHP 5.4 has no OPcache (it came
+  with 5.5).
+- **CVE-2026-151070** (GHSA-2pc2-jj6q-5rph, gb18030 escaping): the bug is in mysqlnd's
+  gb18030 code, and mysqlnd in 5.4 has no gb18030 charset at all.
+
+Not added: `0432` (php.ini text), `0433` and `0449`–`0468` (test fix-ups), `0442`
+(tests only), `0469` (NEWS), `0430`, `0431` (OpenSSL 4.0).
+
+Patch sha256:
+
+- `0410-…-php54` `beebf03fb3732a491d1f37b148dddc7c3e523fbe23453756325032d878c50f39`
+- `0412-…-php54` `6a2e2c03f7bd588c78125938a4b7b4c200ba42a0e078e760d0bc9367360ad54a`
+- `0420-…-php54` `16cea9551a5a72b33429821f233c489cc4c5c1e5a1399bf661009c37cf78d70c`
+- `0434-…-php54` `5d8627b1516768fcf7d8bffd46659c5c28e32597611865232ea6f99507cf3bcc`
+- `0435-…-php54` `19690a4f01aaefe43ebecd5e8741226151e3eb31b3a04e05a234716c537d267f`
+- `0436-…-php54` `80143da9d36bb6fb2f902916bed144826ee5a7959af6ffcf5761b60048929a4c`
+- `0437-…-php54` `936a8f162b8f84f8c02cb5982933b37470a9dcb2753ab2adf53a856622935b8f`
+- `0438-…-php54` `d7e59dd5358635f7b923ce0c49f451a251a8890bd00e76b672d54999beec4d76`
+- `0439-…-php54` `a65eb3dfa306e44b7f73a9a360739260a83c6378ff810f90d9f4bcd0062013e7`
+- `0440-…-php54` `8d73c6145e11620da7eef029f9db1aaf5176714104411d6df37298d60c9695e3`
+- `0441-…-php54` `15be632bc953b7286740eb3c1251c2878d904d4ce4581ed22cb5b8f8e7a1f305`
+- `0443-…-php54` `214ece6046b41648aabad8972071892f6b26d3c76c08647b70a4cde4603edb83`
+- `0444-…-php54` `f7f3684aa5171161ff65ef3d7893b0e4864ea9ca6e511fbe230a439067245ff3`
+- `0445-…-php54` `a9e74c85fb8e2d851e3915cef8afcd1160b3cce999f4c34bd22e0eedc39dc437`
+- `0448-…-php54` `0fb85baf0df7a5f4688d6d48369c1cd3ac2016c10a5332b8e23b5951303c15e7`

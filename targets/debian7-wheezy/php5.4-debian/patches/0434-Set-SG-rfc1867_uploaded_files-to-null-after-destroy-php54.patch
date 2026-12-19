@@ -1,0 +1,27 @@
+From: =?utf-8?q?K=C3=A9vin_Dunglas?= <kevin@dunglas.fr>
+Date: Fri, 7 Jun 2024 18:09:23 +0200
+Subject: Set SG(rfc1867_uploaded_files) to null after destroy
+
+Closes GH-14499
+
+(cherry picked from commit c47d357db57d312b12b5a1645b61bab848163b82)
+
+debian-php-backports: ported to PHP 5.4.45 (php5 5.4.45-0+deb7u30):
+destroy_uploaded_files_hash() is the same in 5.4; the code change is
+unchanged. 0435 needs it.
+---
+ main/rfc1867.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/main/rfc1867.c b/main/rfc1867.c
+index 10c6a7ba..bfee12b6 100644
+--- a/main/rfc1867.c
++++ b/main/rfc1867.c
+@@ -199,6 +199,7 @@ void destroy_uploaded_files_hash(TSRMLS_D) /* {{{ */
+ 	zend_hash_apply(SG(rfc1867_uploaded_files), (apply_func_t) unlink_filename TSRMLS_CC);
+ 	zend_hash_destroy(SG(rfc1867_uploaded_files));
+ 	FREE_HASHTABLE(SG(rfc1867_uploaded_files));
++	SG(rfc1867_uploaded_files) = NULL;
+ }
+ /* }}} */
+ 

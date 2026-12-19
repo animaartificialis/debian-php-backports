@@ -1,0 +1,117 @@
+From: Kamil Tekiela <tekiela246@gmail.com>
+Date: Fri, 6 Nov 2026 13:42:11 +0000
+Subject: Fix GHSA-588p-2r25-9crr: Heap over-reads in mysqlnd packet parsers
+
+A server could make mysqlnd read past the end of a packet:
+
+* The greeting parser copied the 12-byte second scramble part when
+  only 1 byte of the packet was left.
+* The field parser checked for 12 bytes after org_name, but the length
+  byte and the fixed-length fields are 13 bytes. It then decoded the
+  "default" length past the packet.
+* _mysqlnd_pestrndup() read ptr[length] before it checked the length,
+  so it read 1 byte past an OK packet message at the end of a packet.
+
+When the packet ends at the end of the command buffer, these reads go
+past the buffer allocation.
+
+(cherry picked from commit b7fee457cb1d1faa5eaf301f0ba3120ac010ebdb)
+(cherry picked from commit 3c0b0c6ccbfc4aced88b048056154783069e80f7)
+(cherry picked from commit 09915871bb1ddff7ddc09c1b79f76315840e8f40)
+(cherry picked from commit 2603f4d4b6a73dbdad631a7fec27410a62141294)
+(cherry picked from commit 981c09639b0868c602b472b1a49d882c8b3b16cd)
+(cherry picked from commit 4f3d4024edd8d67cd1b7647f911c9f49f0223b74)
+(cherry picked from commit 33c85af1e78b35c6a73568b5f129aac414029b59)
+(cherry picked from commit db21fe196cedbcd46f571b862e49ff6a3732ea9e)
+
+debian-php-backports: ported to PHP 5.4.45 (php5 5.4.45-0+deb7u30):
+the same adaptation as for jessie's php5 (deb8u23): 5.4 does not have
+the 5.6 port of the GHSA-r6x9-5r99-36j7 packet checks (Sury's 0424), so
+this patch adds BAIL_IF_NOT_ENOUGH_DATA_EX() (the check before a read
+that the greeting hunk uses), checks that the length byte and the 12
+fixed bytes of a field packet are in the packet before reading them (the
+"13 bytes" part of the upstream fix), and no longer prints a byte count in
+the "GREET packet" and "Result set field packet" warnings. The greeting
+and _mysqlnd_pestrndup() hunks are Sury's. The tests are dropped: they
+need ext/mysqli/tests/fake_server.inc, which comes later in the series
+with CVE-2024-8929-php54 (and is not in the -compat targets).
+---
+ ext/mysqlnd/mysqlnd_alloc.c        |  4 +++-
+ ext/mysqlnd/mysqlnd_wireprotocol.c | 20 ++++++++++++++------
+ 2 files changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/ext/mysqlnd/mysqlnd_alloc.c b/ext/mysqlnd/mysqlnd_alloc.c
+index a72423f4..2b8a0790 100644
+--- a/ext/mysqlnd/mysqlnd_alloc.c
++++ b/ext/mysqlnd/mysqlnd_alloc.c
+@@ -550,8 +550,10 @@ char * _mysqlnd_pestrndup(const char * const ptr, size_t length, zend_bool persi
+ 		size_t l = length;
+ 		char * p = (char *) ptr;
+ 		char * dest = (char *) FAKE_PTR(ret);
+-		while (*p && l--) {
++		/* Check the length first: ptr[length] can be past the end of the source */
++		while (l && *p) {
+ 			*dest++ = *p++;
++			l--;
+ 		}
+ 		*dest = '\0';
+ 	}
+diff --git a/ext/mysqlnd/mysqlnd_wireprotocol.c b/ext/mysqlnd/mysqlnd_wireprotocol.c
+index 61610404..1198f186 100644
+--- a/ext/mysqlnd/mysqlnd_wireprotocol.c
++++ b/ext/mysqlnd/mysqlnd_wireprotocol.c
+@@ -67,6 +67,13 @@
+ 		goto premature_end; \
+ 	} \
+ 
++/* Checks before a read: min_required_bytes must still be in the packet. */
++#define BAIL_IF_NOT_ENOUGH_DATA_EX(min_required_bytes) \
++	if ((size_t)(p - begin) + (min_required_bytes) > packet->header.size) { \
++		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Premature end of data (mysqlnd_wireprotocol.c:%u)", __LINE__); \
++		goto premature_end; \
++	} \
++
+ 
+ static const char *unknown_sqlstate= "HY000";
+ 
+@@ -381,6 +388,7 @@ php_mysqlnd_greet_read(void * _packet, MYSQLND_CONN_DATA * conn TSRMLS_DC)
+ 
+ 	if ((size_t) (p - buf) < packet->header.size) {
+ 		/* auth_plugin_data is split into two parts */
++		BAIL_IF_NOT_ENOUGH_DATA_EX(SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323);
+ 		memcpy(packet->auth_plugin_data + SCRAMBLE_LENGTH_323, p, SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323);
+ 		p+= SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323;
+ 		p++; /* 0x0 at the end of the scramble and thus last byte in the packet in 5.1 and previous */
+@@ -428,9 +436,8 @@ php_mysqlnd_greet_read(void * _packet, MYSQLND_CONN_DATA * conn TSRMLS_DC)
+ 
+ 	DBG_RETURN(PASS);
+ premature_end:
+-	DBG_ERR_FMT("GREET packet %d bytes shorter than expected", p - begin - packet->header.size);
+-	php_error_docref(NULL TSRMLS_CC, E_WARNING, "GREET packet "MYSQLND_SZ_T_SPEC" bytes shorter than expected",
+-					 p - begin - packet->header.size);
++	DBG_ERR_FMT("GREET packet shorter than expected");
++	php_error_docref(NULL TSRMLS_CC, E_WARNING, "GREET packet shorter than expected");
+ 	DBG_RETURN(FAIL);
+ }
+ /* }}} */
+@@ -1181,6 +1188,8 @@ php_mysqlnd_rset_field_read(void * _packet, MYSQLND_CONN_DATA * conn TSRMLS_DC)
+ 		BAIL_IF_NO_MORE_DATA;
+ 	}
+ 
++	/* the length byte and the 12 fixed bytes that follow */
++	BAIL_IF_NOT_ENOUGH_DATA_EX(1 + 2 + 4 + 1 + 2 + 1 + 2);
+ 	/* 1 byte length */
+ 	if (12 != *p) {
+ 		DBG_ERR_FMT("Protocol error. Server sent false length. Expected 12 got %d", (int) *p);
+@@ -1307,9 +1316,8 @@ faulty_or_fake:
+ 					 " The server is faulty");
+ 	DBG_RETURN(FAIL);
+ premature_end:
+-	DBG_ERR_FMT("RSET field packet %d bytes shorter than expected", p - begin - packet->header.size);
+-	php_error_docref(NULL TSRMLS_CC, E_WARNING, "Result set field packet "MYSQLND_SZ_T_SPEC" bytes "
+-			 		"shorter than expected", p - begin - packet->header.size);
++	DBG_ERR_FMT("RSET field packet shorter than expected");
++	php_error_docref(NULL TSRMLS_CC, E_WARNING, "Result set field packet shorter than expected");
+ 	DBG_RETURN(FAIL);
+ }
+ /* }}} */
