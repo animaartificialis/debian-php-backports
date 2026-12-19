@@ -276,3 +276,108 @@ Patch sha256:
 - `0380-…` `90ceaa09758693cfb90d283fd0e3ae9b93cf8a7ac384b356cb5e4f5901aae6fa`
 - `0395-…` `05b2a333a50cd239631cc2ca058796043539e5ac6be072b46f833af2729d6e37`
 - `0401-…` `f107bed736180b152b06899eef948d2556170669cba4d6d6ace39e2d72cd15bb` (ours)
+
+## PHP 8.2.37 fixes (added 2026-12-19)
+
+PHP 8.2.37 fixed 13 security bugs. deb.sury.org backported them to php5.6 5.6.40-114
+(patches 0434–0448); the files here come from the bookworm build of it:
+
+- Source URL: https://packages.sury.org/php/pool/main/p/php5.6/php5.6_5.6.40-114%2Bdebsuryorg12.1%2B1.debian.tar.xz
+  (version checked in `dists/bookworm/main/source/Sources.gz`, whose SHA256 matches
+  `dists/bookworm/InRelease`)
+- Checked against the archive: 2026-12-19
+- Tarball sha256: `a52318d11557b8d99a357b67c79af9696be2e82c8f5dfa8c648450a2b7ddd1c2`
+
+The patches already here have the same numbers in this tarball. Added after `0294`, in
+Sury's order:
+
+| Patch | CVE | Advisory | Bug | File |
+|---|---|---|---|---|
+| `0410` | — | — | SOAP: the DTD node kept by `0395` was matched as an element | Sury's, unchanged |
+| `0412` | — | — | SOAP: the same in `get_node_with_attribute_ex()` and typemaps (GH-25628) | Sury's, unchanged |
+| `0420` | — | — | exif: maker note entry read past the data (bug #78793, 5.6 part) | regenerated, see below |
+| `0434` | CVE-2024-8928 | GHSA-626f-5vcj-8h2p | `SG(rfc1867_uploaded_files)` set to NULL after it is freed (needed by `0435`) | Sury's, unchanged |
+| `0435` | CVE-2024-8928 | GHSA-626f-5vcj-8h2p | temporary files of aborted requests left on disk | Sury's, unchanged |
+| `0436` | CVE-2026-128988, CVE-2026-150185 | GHSA-8w5p-3fr7-83xp, GHSA-m3cg-vcm6-v2vc | shell escaping with legacy multibyte charsets; stale `mbrlen()` state | Sury's, unchanged |
+| `0437` | CVE-2026-151112 | GHSA-jh9v-8282-q3w8 | PDO Firebird: BLOB returned with uninitialized bytes | Sury's, unchanged |
+| `0438` | CVE-2026-150387 | GHSA-q8fm-p8fx-h6r6 | FPM sample `status.html`: values inserted as HTML | Sury's, unchanged |
+| `0439` | CVE-2026-151055 | GHSA-m3cq-rxj5-32q9 | SOAP: schema attribute that refers to itself | Sury's, unchanged |
+| `0440` | — | — | SOAP: self-referential schema group and attributeGroup (GH-23600, needed by `0441`) | Sury's, unchanged |
+| `0441` | CVE-2026-151056 | GHSA-2j6r-mvv5-p6pf | SOAP: schema group references resolved without a depth limit | Sury's, unchanged |
+| `0443` | CVE-2026-151113 | GHSA-6mvj-rw88-vq2q | Apache module: use-after-free on an internal redirect (ErrorDocument) | Sury's, unchanged |
+| `0444` | CVE-2026-150630 | GHSA-q3c8-9r63-7m6r | Apache module: request continues after an included script bailed out | Sury's, unchanged |
+| `0445` | CVE-2026-150728 | GHSA-8mvj-9vcm-2r68 | session files handler: path built from an unchecked session id | Sury's, unchanged |
+| `0446` | CVE-2026-150690 | GHSA-846w-7xwm-8x7c | OPcache: shared hash entries published without atomic stores (GH-24319) | Sury's, unchanged |
+| `0447` | CVE-2026-151070 | GHSA-2pc2-jj6q-5rph | mysqlnd: escaping bypass with the gb18030 charset | Sury's, unchanged |
+| `0448` | CVE-2026-151083 | GHSA-588p-2r25-9crr | mysqlnd: over-reads in greeting and column definition packets | adapted, see below |
+
+Notes:
+
+- `0410`, `0412` (from 5.6.40-110) fix a problem of the `0395` fix (CVE-2026-129506):
+  the DTD node that `0395` keeps in the document has the name of the DOCTYPE, so a
+  lookup for `definitions`, `schema` or `Envelope` could return it, and the code then
+  read it as an element (`xmlDtd` and `xmlNode` differ after the common fields). Small
+  and needed for the earlier fix, so they are added here.
+- `0420` (from 5.6.40-111): regenerated with `git diff` because the loop in
+  `exif_process_IFD_in_MAKERNOTE()` is indented with spaces in deb8u23; the code change
+  is Sury's.
+- `0435`: the hard memory limit (`zend_mm_safe_error()`) now calls a new
+  `zend_on_hard_exit` hook that removes the tracked upload and `php://temp` files.
+- `0443`, `0444` change `sapi/apache2handler` (`libapache2-mod-php5`). Their tests need
+  Sury's `0442` (an Apache test framework, tests only), which is not added, as the
+  test fix-ups of earlier rounds were not. The tests are not run in the build.
+- `0448`: Sury's 5.6 has his port of the GHSA-r6x9-5r99-36j7 packet checks (`0424`,
+  5.6.40-111), which this target does not have (see below). His `0448` uses its
+  `BAIL_IF_NOT_ENOUGH_DATA_EX()` and relies on its field packet check. So `0448` here
+  also adds that macro (the same check), checks that the length byte and the 12 fixed
+  bytes of a field packet are in the packet before they are read (the "13 bytes" part
+  of the upstream fix, which in Sury's 5.6 came with `0424`), and drops the byte count
+  from the two "shorter than expected" warnings, as `0424` does. The greeting and
+  `_mysqlnd_pestrndup()` hunks are Sury's. The `fake_server.inc` hunk is placed after
+  the last scenario of deb8u23's file.
+
+Not added:
+
+- `0432` (php.ini text for `session.upload_progress.enabled`, which `0398` turned
+  off), `0433` and `0449`–`0468` (test fix-ups), `0442` (Apache test framework, tests
+  only), `0469` (NEWS), `0430`, `0431` (OpenSSL 4.0; jessie has OpenSSL 1.0.1).
+
+Sury's 5.6.40-110 to -113 (`0410`–`0431`), checked against this target:
+
+- Added: `0410`, `0412` and `0420`, see above.
+- Missing here, not added (not small): `0424` (GHSA-r6x9-5r99-36j7 / CVE-2025-1218:
+  the rest of the mysqlnd packet checks, about 400 lines; this target has only the
+  ps_codec part from `0322` and `0323`) and `0426` + `0427` (CVE-2026-7258,
+  GHSA-m8rr-4c36-8gq4: `unsigned char` casts for the `ctype.h` functions in about 50
+  files; glibc's tables also cover negative `char` values, so the risk is low here).
+  `0426` and `0427` apply to deb8u23 as they are; `0424` does not (the mysqlnd code
+  differs from Sury's) and needs a port. Both need their own round.
+- Missing here, not added (a bug fix, not a security fix): `0422`, a use-after-free
+  of the `openssl_sign()` result when a phar is signed with `Phar::OPENSSL`. It
+  applies here: Debian's phar is built without its own OpenSSL support ("checking for
+  phar openssl support... no" in the build log), so it calls `openssl_sign()`.
+- Not needed here: `0421` (bug #80710, imap): deb8u23 does not have the base #80710
+  fix (`CHECK_HEADER_INJECTION`) at all, so there is nothing to correct; that fix is
+  missing too and needs its own check. `0423` (bug #78876): ELTS's fix already keeps
+  the lengths in `size_t`. `0414`–`0418`: Visual C++ 2012 and ZTS build fixes; Debian builds with GCC and without ZTS. `0411`, `0413`,
+  `0419`, `0425`, `0429`: tests, or a fix for `0424`. `0428`: NEWS.
+
+Patch sha256:
+
+- `0410-…` `23b8d14e218e220a1d83717760e9193129b57db2d3a8ea5ea76b7dfc9281dbc7`
+- `0412-…` `89a050aeabdac2955620f3aad1ab00f74bc74763708cfb09c1aa85cf9ab664b4`
+- `0420-…` `3fbf182f1c4e04aa4b850e6127d79e1052bb2044b06a340a1c1a397336047ffe` (regenerated)
+- `0434-…` `dec18ac916d675132ba6ca836ce5dd794a9a157bb7568b75cc0c7edcd6e7978d`
+- `0435-…` `d6b0893060850b952ac19744d3c0c2ea062287d75f9ac04425041f93eb6d1e01`
+- `0436-…` `851d5035fbdff3f9956842633b3a639a6c547fc909c30230998f46cef697d436`
+- `0437-…` `c0f5a1c1898b136f079f99240bb4f7a843622496099f7e6fe380a39af8886960`
+- `0438-…` `fe15bf7fc004956a659d34d5c47978e4a1094b2f0605ebced4b42917f00a4d35`
+- `0439-…` `1d50cad40e2a6b4e31a041a0ec8af58268b955f083a91c8c81683b6d7dea9a44`
+- `0440-…` `10cab264f575ba0360c8d25578958762d5215e1f9204b6d34a8a5bb9e4050cf3`
+- `0441-…` `1b5aad7bb7f3b4bc08874ed43d19bcaa75105ccae14ef7cf43a7b49f26a60408`
+- `0443-…` `d68a4b346a1e11bb159ec8b28d52ae8fee7713fc7e8cf6c0c21c79673cea0999`
+- `0444-…` `6d26414eecfecd721ef27401a75aba81552e33ee13b8acfd22871fb393e1cd1f`
+- `0445-…` `26eff2c8ff746763727e38381e10420deeaa653d776bbb80c8922b4820c9cc65`
+- `0446-…` `bdf306fc7b986a087ecb5377dbf6d5056265b7facabe726c200d16d16ad9e30c`
+- `0447-…` `5ba3334c1a71d3f20eb948bc4499d5b6ee9c8b43ca58cb988069aaa1bf357029`
+- `0448-…` `ee4a89ab95cff5285cc56ddbdc890c08aeb7951c55840c2c10c4b127e400c272` (adapted)
