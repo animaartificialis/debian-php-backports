@@ -74,7 +74,12 @@ RUN apt-get update \
            && apt-cache madison "$name" | awk -F'|' -v n="$name" '{ gsub(/ /, "", $2) } $3 ~ /Packages *$/ { print n, $2 }'; \
        done > /usr/local/share/release-versions \
     && for url in ${EXTRA_DEB_URLS}; do \
-           curl -fsSL -o /tmp/extra.deb "$url" && dpkg -i /tmp/extra.deb || apt-get install -f -y; \
+           for try in 1 2 3 4 5; do \
+               curl -fsSL -o /tmp/extra.deb "$url" && break; \
+               rm -f /tmp/extra.deb; sleep 10; \
+           done; \
+           [ -s /tmp/extra.deb ] || { echo "download failed: $url" >&2; exit 1; }; \
+           dpkg -i /tmp/extra.deb || apt-get install -f -y; \
            rm -f /tmp/extra.deb; \
        done \
     && if [ -n "${BUILD_DEP_DSC_URL}" ]; then \
